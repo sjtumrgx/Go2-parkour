@@ -8,9 +8,6 @@
   <img src="images/teaser.jpeg" width="80%"/>
 </p>
 
-> 这份 README 不再只做“跳转页”，而是把这个仓库里**真正存在的代码入口、配置文件、训练/蒸馏流程、play 方法、Go1/Go2 实机部署方法**整合到一个文档里。
-> 文中会明确区分：**代码里已经实现/注册的内容**、**历史文档里提到但当前仓库未直接注册的内容**、以及**基于社区/实战经验的建议**。
-
 ---
 
 ## 目录
@@ -42,15 +39,6 @@
    - PPO / teacher-student / recurrent policy / distillation 相关实现。
 3. **实机部署代码**：`onboard_codes/`
    - Go1（ROS1）与 Go2（ROS2）部署脚本、视觉编码脚本、实机控制接口。
-
-如果你想完成的目标是：
-
-- 在仿真里训练 **Go2 平地行走策略**；
-- 在此基础上训练 **Go2 parkour/oracle 策略**；
-- 再把 oracle 策略蒸馏成更适合实机的 depth-based 策略；
-- 最后在 **Unitree Go2 / Go1** 上部署；
-
-那么这个仓库就是围绕这一整条链路组织的。
 
 ---
 
@@ -106,7 +94,7 @@
 
 这很重要，否则很容易在安装或复现实验时浪费几天时间。
 
-### 3.1 这份代码更像“研究代码 + 公开示例”，不是一键复现仓库
+### 3.1 这份代码是“研究代码 + 公开示例”
 
 仓库里已经给出了：
 
@@ -206,7 +194,7 @@
 ## 5.1 克隆仓库
 
 ```bash
-git clone <your-repo-url>
+git clone https://github.com/sjtumrgx/Go2-parkour.git
 cd parkour
 ```
 
@@ -726,7 +714,9 @@ pip install -e ./rsl_rl
 - [ ] 相机安装位置与训练/蒸馏配置一致
 - [ ] `logdir/config.json` 与 `model_*.pt` 完整
 - [ ] 已关闭机器人内置运动服务（builtin sport service）
-- [ ] 机器人挂了安全绳 / 周围有缓冲空间
+- [ ] 只使用你自己训练或可信来源、可校验哈希的 `config.json` / `model_*.pt`
+- [ ] Go2 使用独立 ROS2/DDS 域与隔离网络，避免局域网内其他节点误发控制消息
+- [ ] 机器人挂了安全绳 / 周围有缓冲空间，并准备独立于软件的人工断电/急停方案
 - [ ] 先跑 dry-run，再放开实际电机
 
 ## 10.4 启动流程
@@ -781,7 +771,7 @@ python go2_run.py --logdir /absolute/path/to/your_go2_logdir --nodryrun
 
 它才会真正让机器人动。
 
-> 强烈建议顺序是：先 `go2_visual.py`，再 `go2_run.py`，先 dry-run 看 topic / embedding / 模型加载是否正常，再考虑 `--nodryrun`。
+> 强烈建议顺序是：先 `go2_visual.py`，再 `go2_run.py`，先 dry-run 看 topic / embedding / 模型加载是否正常，再考虑 `--nodryrun`。此外，`go2_run.py` 会用 `torch.load(...)` 直接加载 checkpoint，**不要在机器人上运行来源不明的 `.pt` 文件**。
 
 ## 10.5 Go2 遥控器逻辑（直接来自代码）
 
@@ -874,19 +864,25 @@ pip install -e ./rsl_rl
 ### 终端 1：Go1 ROS
 
 ```bash
-cd parkour/unitree_ws
+cd ~/parkour/unitree_ws
 source devel/setup.bash
 roslaunch unitree_legged_real robot.launch
 ```
 
-默认不建议一上来就让电机真动；先确认 dryrun/调试链路正常。
+默认不建议一上来就让电机真动；先确认 dryrun/调试链路正常。确认视觉、策略、遥控器链路都正常后，再切到真正驱动电机的命令：
+
+```bash
+cd ~/parkour/unitree_ws
+source devel/setup.bash
+roslaunch unitree_legged_real robot.launch dryrun:=False
+```
 
 ### 终端 2：视觉 embedding
 
 ```bash
-cd parkour
+cd ~/parkour
 source unitree_ws/devel/setup.bash
-source parkour_venv/bin/activate
+source ~/parkour_venv/bin/activate
 python go1_visual_embedding.py --logdir /absolute/path/to/your_go1_logdir
 ```
 
@@ -895,9 +891,9 @@ python go1_visual_embedding.py --logdir /absolute/path/to/your_go1_logdir
 ### 终端 3：策略执行
 
 ```bash
-cd parkour
+cd ~/parkour
 source unitree_ws/devel/setup.bash
-source parkour_venv/bin/activate
+source ~/parkour_venv/bin/activate
 python a1_ros_run.py --mode upboard --logdir /absolute/path/to/your_go1_logdir
 ```
 
@@ -975,6 +971,7 @@ python a1_ros_run.py --mode upboard --logdir /absolute/path/to/your_go1_logdir
 Go1 也建议同样思路：
 
 - 先确认 ROS、相机、embedding、模型加载、topic、遥控器都正常；
+- 不要在机器人上加载来源不明的 checkpoint；
 - 再放开实际运动。
 
 ---
@@ -1003,7 +1000,7 @@ Go1 也建议同样思路：
 @inproceedings{
     zhuang2023robot,
     title={Robot Parkour Learning},
-    author={Ziwen Zhuang and Zipeng Fu and Jianren Wang and Christopher G Atkeson and S{"o}ren Schwertfeger and Chelsea Finn and Hang Zhao},
+    author={Ziwen Zhuang and Zipeng Fu and Jianren Wang and Christopher G Atkeson and S{\"o}ren Schwertfeger and Chelsea Finn and Hang Zhao},
     booktitle={Conference on Robot Learning {CoRL}},
     year={2023}
 }
