@@ -393,8 +393,14 @@ legged_gym/legged_gym/envs/go2/go2_distill_config.py
 multi_process_ = True
 ```
 
-- `True`：适合一个 trainer + 多个 collector，多 GPU 或多进程采样。
+- `True`：适合 **1 个 trainer + 1~N 个 collector 同时运行**。
 - `False`：单进程蒸馏，配置简单，但显存/算力压力更大。
+
+> **最关键的结论：**在这个仓库的 Go2 distill 配置里，通常不是只开一个训练脚本就够了。
+> 你需要至少同时运行 **两个程序**：
+>
+> 1. `train.py --task go2_distill`：student/trainer
+> 2. `collect.py --task go2_distill --load_run <当前distill run>`：collector
 
 #### B. teacher checkpoint 路径
 
@@ -412,18 +418,30 @@ load_run = osp.join(logs_root, "field_go2", "你的teacher run")
 
 当前默认逻辑会基于这个 run 做初始化。
 
-#### D. collector 与 trainer 共享的数据目录
+#### D. trainer 与 collector 共享的数据目录
 
 ```python
 class pretrain_dataset:
-    data_dir = "/mnt/data3/traj"
+    data_dir = "/your/shared/traj_dir"
+    keep_latest_n_trajs = 1500
 ```
 
 这个目录非常重要：
 
 - trainer 和 collector 必须都能访问；
 - 最好放在 **本地 NVMe / SSD**；
-- 如果放 NFS 或慢盘，吞吐会非常难受。
+- 如果放 NFS 或慢盘，吞吐会非常难受；
+- `keep_latest_n_trajs = 1500` 的意思是：**trainer 至少要看到 1500 个 `trajectory_*` 目录才会继续读数据**。
+
+> 注意：不同 run 的 `config.json` 里可能记录了不同的 `data_dir`。
+> 不要只凭记忆照抄旧教程里的 `/mnt/data3/traj`；请以**你当前正在跑的 distill 配置**或该 run 下保存的 `config.json` 为准。
+
+你可以这样检查当前 run 实际在等哪个目录：
+
+```bash
+cd /path/to/parkour/legged_gym
+cat logs/distill_go2/<当前run>/config.json | grep data_dir
+```
 
 #### E. 深度相机外参
 
@@ -437,9 +455,12 @@ class forward_camera:
 
 ---
 
-### 7.4 第四步：启动 Go2 distill trainer
+### 7.4 第四步：先启动 Go2 distill trainer
+
+在第一个终端里运行：
 
 ```bash
+cd /path/to/parkour/legged_gym
 python legged_gym/scripts/train.py --headless --task go2_distill
 ```
 
@@ -449,20 +470,35 @@ python legged_gym/scripts/train.py --headless --task go2_distill
 legged_gym/logs/distill_go2/
 ```
 
+启动后，记下这次新生成的 run 名，例如：
+
+```text
+Apr20_19-24-37_Go2_10skills_fromApr20_12-17-55
+```
+
+这个 run 名在下一步 collector 里要用到。
+
 ---
 
-### 7.5 第五步：启动一个或多个 collector
+### 7.5 第五步：再开一个终端启动 collector
 
-另开终端（最好绑到别的 GPU）：
+在第二个终端里运行：
 
 ```bash
 cd /path/to/parkour/legged_gym
 python legged_gym/scripts/collect.py --headless --task go2_distill --log --load_run <distill_run目录名>
 ```
 
-这里的 `<distill_run目录名>` 指的是你**刚刚启动 distill trainer 之后生成的 run 目录名**。
+这里的 `<distill_run目录名>` 指的是你**刚刚启动 distill trainer 之后生成的 run 目录名**，不是 teacher 的 run，也不是旧的 distill run。
 
-如果你有多张 GPU，可以开多个 collector。典型做法：
+例如：
+
+```bash
+cd /path/to/parkour/legged_gym
+python legged_gym/scripts/collect.py --headless --task go2_distill --log --load_run Apr20_19-24-37_Go2_10skills_fromApr20_12-17-55
+```
+
+如果你有多张 GPU，可以再开更多 collector。典型做法：
 
 ```bash
 CUDA_VISIBLE_DEVICES=1 python legged_gym/scripts/collect.py --headless --task go2_distill --log --load_run <run>
@@ -473,7 +509,113 @@ CUDA_VISIBLE_DEVICES=2 python legged_gym/scripts/collect.py --headless --task go
 
 ---
 
-### 7.6 第六步：如何判断 distill 是否“值得继续跑”
+### 7.6 第六步：如何判断两个程序有没有配对成功
+
+如果 trainer 和 collector 配对成功，你应该看到：
+
+#### trainer 端
+
+不再长期重复：
+
+```text
+RolloutDataset: 0 trajectories found. 0 timesteps in total.
+RolloutDataset: trajectory not enough, need 1500 at least, waiting for 15 minutes...
+```
+
+而是逐渐看到 trajectory 数增长。
+
+#### collector 端
+
+会开始往 `data_dir` 里写目录，结构通常类似：
+
+```text
+<data_dir>/
+└── <timestamp_run_name>/
+    ├── metadata.json
+    ├── trajectory_0/
+    ├── trajectory_1/
+    ├── trajectory_2/
+    └── ...
+```
+
+你可以直接检查：
+
+```bash
+find <data_dir> -maxdepth 2 -type d | head -n 50
+```
+
+或者只看 trajectory 数量：
+
+```bash
+find <data_dir> -type d -name 'trajectory_*' | wc -l
+```
+
+---
+
+### 7.7 如果一直提示 `0 trajectories found`，怎么排查
+
+这是最常见的蒸馏卡住原因。
+
+#### 情况 1：你只启动了 trainer，没有启动 collector
+
+这是**最常见**的情况。
+解决方法：按上一节再开一个终端启动 `collect.py`。
+
+#### 情况 2：collector 的 `--load_run` 用错了
+
+`collect.py` 的 `--load_run` 必须填：
+
+- **当前这次 distill trainer 新生成的 run 名**
+
+不能填：
+
+- teacher 的 `field_go2/...`
+- 上一次旧的 distill run
+- 随便复制的历史 run
+
+#### 情况 3：trainer 和 collector 看的不是同一个 `data_dir`
+
+这是第二常见原因。
+
+比如：
+
+- trainer 正在等 `/path/A`
+- collector 却往 `/path/B` 写
+
+那 trainer 就会永远显示：
+
+```text
+0 trajectories found
+```
+
+所以请同时检查：
+
+```bash
+cd /path/to/parkour/legged_gym
+cat logs/distill_go2/<当前run>/config.json | grep data_dir
+```
+
+以及 collector 启动时用到的配置是否一致。
+
+#### 情况 4：`data_dir` 可写，但实际上没有生成 `trajectory_*`
+
+这种情况要去 collector 端看是否已经报错、卡住或空跑。
+只要目标目录里没有持续出现 `trajectory_*` 子目录，trainer 就不会继续往前走。
+
+#### 情况 5：你在等 1500 条，但 collector 还没攒够
+
+当前这套 Go2 distill 配置里：
+
+```python
+keep_latest_n_trajs = 1500
+```
+
+所以少于 1500 条时，trainer 会继续等待。
+如果你只是想快速检查流程是否通，可以临时把这个阈值调低一些做 smoke test，确认 trainer / collector / data_dir 三者连通后，再改回大值正式训练。
+
+---
+
+### 7.8 第七步：如何判断 distill 是否“值得继续跑”
 
 建议同时看这几件事，而不是只看 reward：
 
@@ -481,7 +623,8 @@ CUDA_VISIBLE_DEVICES=2 python legged_gym/scripts/collect.py --headless --task go
 2. `play.py` 可视化时动作是否平滑；
 3. depth encoder 输入是否合理；
 4. 实机用的相机外参是否和仿真配置一致；
-5. collector 数据目录是否持续写入、且不是空跑。
+5. `data_dir` 下面是否持续增长新的 `trajectory_*` 目录；
+6. trainer 是否停止长期卡在 “trajectory not enough”。
 
 **社区经验：**蒸馏阶段比 walking/oracle 更容易出现“看起来在训练，但实际没学对”的假象。
 如果你发现 2～3 天后策略仍明显不对，优先排查：
@@ -489,7 +632,8 @@ CUDA_VISIBLE_DEVICES=2 python legged_gym/scripts/collect.py --headless --task go
 - `teacher_ac_path` 是否正确；
 - `data_dir` 是否可写且被 collector 真正在写；
 - 相机位姿、depth range、crop / resized resolution 是否和实机一致；
-- 是不是把一个旧 run 接着蒸馏到了不兼容的新配置上。
+- 是不是把一个旧 run 接着蒸馏到了不兼容的新配置上；
+- 是否误把 trainer 的等待日志当成“训练已经在正常推进”。
 
 ---
 
